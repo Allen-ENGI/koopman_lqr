@@ -43,11 +43,12 @@ def make_plant(for_design=False):
         cfg.MODEL_ERROR_LINKS (1.0 = exact model).  Koopman models never
         use this: they are fitted to data from the true plant."""
     s = design_scales() if for_design else (cfg.PLANT_MASS, cfg.PLANT_MASS)
+    e = 1.0 if for_design else cfg.PLANT_ELBOW_LENGTH       # true elbow link length
     return SymbolicDoublePendulum(
         mass=[k * m for k, m in zip(s, cfg.MASS)],
-        length=cfg.LENGTH,
-        com=cfg.COM,
-        inertia=[k * i for k, i in zip(s, cfg.INERTIA)],
+        length=[cfg.LENGTH[0], e * cfg.LENGTH[1]],
+        com=[cfg.COM[0], e * cfg.COM[1]],
+        inertia=[s[0] * cfg.INERTIA[0], s[1] * e ** 2 * cfg.INERTIA[1]],
         damping=cfg.DAMPING,
         coulomb_fric=[0.0, 0.0] if for_design else cfg.COULOMB_FRIC,
         gravity=cfg.GRAVITY,
@@ -138,14 +139,16 @@ def c2d_zoh(Ac, Bc, dt):
 # Vectorized copy of DFKI's dynamics
 # ======================================================================
 class VecPlant:
-    def __init__(self, coulomb_fric=None, mass_scale=1.0):
+    def __init__(self, coulomb_fric=None, mass_scale=1.0, elbow_length=1.0):
         """mass_scale != 1 scales link masses and inertias: one number for
-        both links, or a (shoulder, elbow) pair (plant.design_scales())."""
+        both links, or a (shoulder, elbow) pair (plant.design_scales()).
+        elbow_length != 1 scales link 2's length, centre of mass and inertia."""
         s1, s2 = np.broadcast_to(np.asarray(mass_scale, dtype=float), (2,))
+        e = float(elbow_length)
         self.m1, self.m2 = s1 * cfg.MASS[0], s2 * cfg.MASS[1]
-        self.l1, self.l2 = cfg.LENGTH
-        self.r1, self.r2 = cfg.COM
-        self.I1, self.I2 = s1 * cfg.INERTIA[0], s2 * cfg.INERTIA[1]
+        self.l1, self.l2 = cfg.LENGTH[0], e * cfg.LENGTH[1]
+        self.r1, self.r2 = cfg.COM[0], e * cfg.COM[1]
+        self.I1, self.I2 = s1 * cfg.INERTIA[0], s2 * e ** 2 * cfg.INERTIA[1]
         self.b1, self.b2 = cfg.DAMPING
         cf = cfg.COULOMB_FRIC if coulomb_fric is None else coulomb_fric
         self.cf1, self.cf2 = cf

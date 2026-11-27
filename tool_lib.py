@@ -31,7 +31,7 @@ from plant import make_plant, make_simulator, state_error, wrap_angle, VecPlant
 BASE_TORQUE = tuple(cfg.TORQUE_LIMIT)          # main torque limit of this profile
 TAG = f"{cfg.PLANT_PROFILE}-{cfg.REALISM}"
 SENSING = "ideal actuation" if cfg.REALISM == "ideal" else "realistic actuation"
-GROUPS = ("torque", "velocity", "model", "plant", "noise")
+GROUPS = ("torque", "velocity", "model", "plant", "noise", "length")
 
 
 def _fmt(values):
@@ -40,12 +40,13 @@ def _fmt(values):
 
 @dataclass(frozen=True)
 class Condition:
-    group: str                     # "main" | "torque" | "velocity" | "model" | "plant" | "noise"
+    group: str     # "main" | "torque" | "velocity" | "model" | "plant" | "noise" | "length"
     torque_scale: float = 1.0
     v0: tuple = tuple(cfg.INIT_VELOCITY_MAIN)
     model_error: float = cfg.MODEL_ERROR_MAIN
     plant_mass: float = cfg.PLANT_MASS_MAIN
     noise_level: float = cfg.NOISE_LEVEL_MAIN
+    elbow_length: float = cfg.ELBOW_LENGTH_MAIN
 
     @property
     def torque_limit(self):
@@ -58,7 +59,8 @@ class Condition:
                 "velocity": f"vel_{self.v0[0]:+.1f}_{self.v0[1]:+.1f}",
                 "model": f"model{_model_tag()}_x{self.model_error:.2f}",
                 "plant": f"plant_x{self.plant_mass:.2f}",
-                "noise": f"noise_x{self.noise_level:.2f}"}[self.group]
+                "noise": f"noise_x{self.noise_level:.2f}",
+                "length": f"elbow_x{self.elbow_length:.2f}"}[self.group]
 
     @property
     def simulator(self):
@@ -75,6 +77,8 @@ class Condition:
                  f"{_model_what()} ×{self.model_error:g}",
                  "nominal arm" if self.plant_mass == 1.0 else
                  f"arm masses ×{self.plant_mass:g}",
+                 "nominal elbow link" if self.elbow_length == 1.0 else
+                 f"elbow link ×{self.elbow_length:g}",
                  "no sensor noise" if self.noise_level == 0 else
                  f"sensor noise ×{self.noise_level:g}",
                  SENSING]
@@ -87,14 +91,16 @@ class Condition:
                 "velocity": f"velocity ({_fmt(self.v0)}) rad/s",
                 "model": f"{_model_what()} ×{self.model_error:g}",
                 "plant": f"arm masses ×{self.plant_mass:g}",
-                "noise": f"sensor noise ×{self.noise_level:g}"}[self.group]
+                "noise": f"sensor noise ×{self.noise_level:g}",
+                "length": f"elbow link ×{self.elbow_length:g} "
+                          f"({100 * self.elbow_length * cfg.LENGTH[1]:.0f} cm)"}[self.group]
 
     @property
     def value(self):
         """The one value this condition changes (for plotting)."""
         return {"main": None, "torque": self.torque_scale, "velocity": self.v0,
                 "model": self.model_error, "plant": self.plant_mass,
-                "noise": self.noise_level}[self.group]
+                "noise": self.noise_level, "length": self.elbow_length}[self.group]
 
 
 MAIN = Condition("main")
@@ -130,6 +136,10 @@ def noise_conditions():
     return [Condition("noise", noise_level=float(n)) for n in cfg.NOISE_LEVEL_SWEEP]
 
 
+def length_conditions():
+    return [Condition("length", elbow_length=float(e)) for e in cfg.ELBOW_LENGTH_SWEEP]
+
+
 def conditions(which="all", groups=None):
     """which: "main" | "robust" | "all"; groups: robustness groups to include
     (default: config.ROBUSTNESS)."""
@@ -139,7 +149,7 @@ def conditions(which="all", groups=None):
         raise ValueError(f"unknown robustness group(s) {bad}; choose from {GROUPS}")
     makers = {"torque": torque_conditions, "velocity": velocity_conditions,
               "model": model_conditions, "plant": plant_conditions,
-              "noise": noise_conditions}
+              "noise": noise_conditions, "length": length_conditions}
     robust = [c for g in groups for c in makers[g]()]
     return {"main": [MAIN], "robust": robust, "all": [MAIN] + robust}[which]
 
@@ -152,16 +162,19 @@ def apply_condition(cond):
     cfg.MODEL_ERROR = float(cond.model_error)
     cfg.PLANT_MASS = float(cond.plant_mass)
     cfg.MEAS_NOISE = list(cond.noise_level * np.asarray(cfg.NOISE_BASE))
+    cfg.PLANT_ELBOW_LENGTH = float(cond.elbow_length)
 
 
 @contextmanager
 def applied(cond):
-    old = (list(cfg.TORQUE_LIMIT), cfg.MODEL_ERROR, cfg.PLANT_MASS, list(cfg.MEAS_NOISE))
+    old = (list(cfg.TORQUE_LIMIT), cfg.MODEL_ERROR, cfg.PLANT_MASS, list(cfg.MEAS_NOISE),
+           cfg.PLANT_ELBOW_LENGTH)
     apply_condition(cond)
     try:
         yield cond
     finally:
-        cfg.TORQUE_LIMIT, cfg.MODEL_ERROR, cfg.PLANT_MASS, cfg.MEAS_NOISE = old
+        (cfg.TORQUE_LIMIT, cfg.MODEL_ERROR, cfg.PLANT_MASS, cfg.MEAS_NOISE,
+         cfg.PLANT_ELBOW_LENGTH) = old
 
 
 def initial_states(cond, n=cfg.MAP_N, rng=cfg.MAP_RANGE):
@@ -185,7 +198,7 @@ def save_map(controller, cond, res):
     np.savez(path, **res, controller=controller, condition=cond.name,
              torque_limit=np.array(cond.torque_limit), v0=np.array(cond.v0),
              model_error=cond.model_error, plant_mass=cond.plant_mass,
-             noise_level=cond.noise_level)
+             noise_level=cond.noise_level, elbow_length=cond.elbow_length)
     return path
 
 
@@ -362,7 +375,8 @@ N_STEPS = 1001          # DFKI records 1001 control steps for t in [0, 5) s
 
 
 def simulate_batch(K, lift, u_star, X0, n_steps=N_STEPS):
-    vp = VecPlant(mass_scale=cfg.PLANT_MASS)   # the TRUE plant of this condition
+    vp = VecPlant(mass_scale=cfg.PLANT_MASS,    # the TRUE plant of this condition
+                  elbow_length=cfg.PLANT_ELBOW_LENGTH)
     X = np.zeros((len(X0), n_steps + 1, 4)); U = np.zeros((len(X0), n_steps, 2))
     x = np.array(X0, dtype=float); X[:, 0] = x
     with np.errstate(all="ignore"):
@@ -427,7 +441,16 @@ def letter_segments(letter):
         return [(np.array([[-w, 0.5], [w, -0.5]]), True),
                 (np.array([[w, -0.5], [w, 0.5]]), False),
                 (np.array([[w, 0.5], [-w, -0.5]]), True)]
-    raise ValueError(f"unknown letter {letter!r}; use C, G, O or X")
+    if letter == "M":                        # four straight strokes, three sharp corners
+        w = 0.4                              # (the arm stops at every corner)
+        P = np.array([[-w, -0.5], [-w, 0.5], [0.0, 0.0], [w, 0.5], [w, -0.5]])
+        return [(P[i:i + 2], True) for i in range(4)]
+    if letter == "PACMAN":                   # circle with a 70-degree mouth to the right:
+        th = np.radians(np.linspace(35, 325, 450))      # arc, then into the centre and
+        arc = 0.5 * np.column_stack([np.cos(th), np.sin(th)])   # back out (two corners)
+        return [(arc, True), (np.array([arc[-1], [0.0, 0.0]]), True),
+                (np.array([[0.0, 0.0], arc[0]]), True)]
+    raise ValueError(f"unknown letter {letter!r}; use C, G, O, X, M or PACMAN")
 
 
 def letter_size(size):
@@ -575,13 +598,13 @@ ORDER = ["local", "poly1", "poly2", "poly3", "trig1", "trig2"]
 COLOR = {"local": "#2a78d6", "poly1": "#eda100", "poly2": "#1baf7a",
          "poly3": "#eb6834", "trig1": "#e87ba4", "trig2": "#6250d6",
          "poly4": "#8a8984", "taylor": "#2a78d6",
-         "local_fixed": "#2a78d6", "tvlqr": "#008300"}
+         "local_fixed": "#2a78d6", "tvlqr": "#008300", "local_linear": "#2a78d6"}
 LS = {"local": "-", "poly1": "--", "poly2": "-.", "poly3": ":",
       "trig1": "-", "trig2": "--", "poly4": ":", "taylor": "-",
-      "local_fixed": "-", "tvlqr": "-."}
+      "local_fixed": "-", "tvlqr": "-.", "local_linear": ":"}
 MARKER = {"local": "o", "poly1": "s", "poly2": "^", "poly3": "v",
           "trig1": "D", "trig2": "P", "poly4": "x", "taylor": "o",
-          "local_fixed": "o", "tvlqr": "h"}
+          "local_fixed": "o", "tvlqr": "h", "local_linear": "P"}
 # Every label says which controller and, for Koopman, which observables (N)
 LABEL = {"local": "Local LQR (Taylor model)",
          "taylor": "Taylor linearization (N=4)",
@@ -591,11 +614,13 @@ LABEL = {"local": "Local LQR (Taylor model)",
          "poly4": "Koopman, quartic (N=69)",
          "trig1": "Koopman, trig (N=8)",
          "trig2": "Koopman, trig (N=13)",
-         "local_fixed": "Local LQR, fixed gain (upright model)",
-         "tvlqr": "Local LQR, time-varying (TVLQR)"}
+         "local_fixed": "Local LQR + exact inverse dynamics (upper bound)",
+         "tvlqr": "TVLQR + exact inverse dynamics",
+         "local_linear": "Local LQR + linear feedforward (fair baseline)"}
 SHORT = {"local": "Local LQR", "poly1": "K: state (4)", "poly2": "K: quadratic (14)",
          "poly3": "K: cubic (34)", "trig1": "K: trig (8)", "trig2": "K: trig (13)",
-         "local_fixed": "Local LQR fixed", "tvlqr": "TVLQR"}
+         "local_fixed": "Local LQR + exact ID", "tvlqr": "TVLQR + exact ID",
+         "local_linear": "Local LQR (linear)"}
 
 
 def apply_style():
@@ -755,7 +780,7 @@ def draw_conventions(path):
     a.set_title("$q_1=0$: link 1 hangs down; CCW positive")
     a.set_aspect("equal"); a.axis("off")
     b = ax[1]
-    b.plot([0, 0, 0], [0, l1, l1 + l2], "o-", lw=3, color="C2")
+    b.plot([0, 0, 0], [0, l1, l1 + l2], "o-", lw=3, color="C0")   # same arm colour
     b.set_title(r"target $x^\star=[\pi,0,0,0]$ (upright), $u^\star=0$")
     b.set_xlim(-0.3, 0.3); b.set_aspect("equal"); b.axis("off")
     for a in ax:

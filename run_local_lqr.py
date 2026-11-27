@@ -7,7 +7,7 @@ run_koopman.py uses for the Koopman controllers).
 
     python run_local_lqr.py               # design + 5 test runs + figures + GIF
     python run_local_lqr.py --maps main   # + Experiment 1 map (initial angles)
-    python run_local_lqr.py --maps robust # + robustness maps (config.ROBUSTNESS)
+    python run_local_lqr.py --maps robust # + robustness maps (torque, velocity)
     python run_local_lqr.py --maps all    # + both
     python run_local_lqr.py --live        # + DFKI live animation of one run
 """

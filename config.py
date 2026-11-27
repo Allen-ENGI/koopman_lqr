@@ -42,14 +42,13 @@ DISTANCE_EDGES = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.5]   # rad, band edges
 #   "trig1"  + sin dq1, sin(dq1+dq2), sin dq2, 1 - cos dq2     N = 8
 #   "trig2"  + trig1 + sin dq2 * qd_i qd_j, (1 - cos dq2) dq_i N = 13
 # Local LQR has no observables (psi = dx, Taylor model).
-# Control experiments use three sets, one per point:
-#   poly1  data alone (no new observables): same as local linearization
-#   poly2  more, but generic observables: worse (even functions in an
-#          odd-symmetric system)
-#   trig1  the right observables (match gravity): better
-# poly3 and trig2 are fitted for the prediction figure only (their LQR
-# gains destabilize the real arm: spurious, undetectable lifted modes).
-OBSERVABLES = ["poly1", "poly2", "trig1"]
+# The comparison is local linearization vs trig Koopman (observables
+# sin / cos terms of the equations of motion: gravity G(q), mass matrix M(q)).
+#   trig1  the Koopman model under study
+#   poly1  state only: data alone, no new observables.  Kept as a check: it
+#          reproduces local LQR, so trig's gain comes from its observables
+# poly2, poly3, trig2 are fitted for the prediction figure only.
+OBSERVABLES = ["poly1", "trig1"]
 
 # --- (c) Main condition (used by Experiments 1 and 2) -----------------
 TORQUE_LIMIT_MAIN = [4.0, 1.0]   # N m; ideal plant only (holding torque is ~4.2 N m)
@@ -92,39 +91,66 @@ NOISE_BASE = [0.001, 0.001, 0.05, 0.05]   # rad, rad, rad/s, rad/s
 NOISE_LEVEL_MAIN = 0.0                 # 0 = perfect measurement
 NOISE_LEVEL_SWEEP = [1.0, 3.0]
 
+# --- (i) Elbow link length: balance -----------------------------------------
+# The SIMULATED arm's link 2 (length, centre of mass, inertia) is scaled; the
+# controllers and the Koopman data stay at the nominal arm (all blind, as in
+# (f)).  A longer elbow link raises the gravity torque at the shoulder,
+#   tau_g = g [ (m1 r1 + m2 l1) sin dq1 + m2 r2 sin(dq1 + dq2) ],
+# so fewer starts stay within the 4 N m shoulder limit (see torque_boundary.png).
+ELBOW_LENGTH_MAIN = 1.0                # x nominal link 2 (0.2 m)
+ELBOW_LENGTH_SWEEP = [0.75, 1.25]      # 0.15 m / 0.25 m
+
 # --- Which robustness variables are run --------------------------------
-# Default: only MODEL ERROR (e).  It is the robustness test that asks the
-# research question ("when does data beat physics?").  Torque, velocity,
-# plant change and noise mostly show both controllers degrading alike; add
-# "torque", "velocity", "plant", "noise" for the full study (slower).
-ROBUSTNESS = ["model"]                 # balance (run_local_lqr.py, run_koopman.py)
-TRACK_ROBUSTNESS = ["model"]           # tracking (run_tracking.py)
+# Model error (e) asks "when does data beat physics?"; sensor noise (g) and
+# elbow length (i) ask how measurement error and the gravity torque demand
+# change the recoverable region.  Noisy maps run in DFKI's simulator (slow).
+# Also available: "torque", "velocity", "plant".
+ROBUSTNESS = ["model", "noise", "length"]   # balance (run_local_lqr.py, run_koopman.py)
+TRACK_ROBUSTNESS = ["model", "noise"]  # tracking (run_tracking.py).  Not "length": a
+                                       # longer elbow also moves the tip (kinematics),
+                                       # so the letter error would mix two effects
 
 # --- (h) Experiment 3: drawing a letter (tracking a continuous path) -----
-# Two scenes = the same "small vs large region" question as the balance maps:
-#   small  a small letter above the shoulder: the TIP stays near upright,
-#          but the elbow must bend 0.9-1.6 rad to reach it, far outside
-#          the balance training region (|dq| <= 0.6 rad), so tracking
-#          refits every Koopman model on |dq| <= 1.8 rad
-#   large  letters centred ON the shoulder, so the arm sweeps the whole
-#          workspace (through hanging-down).  The tip only reaches
-#          |l1 - l2| .. l1 + l2 (0.1-0.5 m) from the shoulder.
-# Varied: the observables (one Koopman controller per set) and TRACK_ROBUSTNESS.
-# Fixed per scene: letters, centre, size ("auto" = ring through the middle of
-# the reachable ring, radius max(l1, l2)), drawing time and torque limit.  The
-# elbow needs ~1 N m to hold link 2 level, which every large letter passes,
-# so the large scene allows 2 N m there.  Limits are capped at the motor
-# rating.  The tip starts at rest on the letter, draws it with minimum-jerk
-# timing, then holds the last point for TRACK_HOLD seconds.
+# Letter SIZE sweep = the same "small vs large region" question as the balance
+# maps.  Only the size changes: same letters, same centre, same torque limit,
+# and the drawing time grows with the size, so the mean tip speed is the same
+# (speed would be a second variable).  A bigger letter moves the joints
+# further from one pose, so the linear model's error is no longer constant.
+#   original 10 cm at (0, 0.40): the starting setup, kept to compare with earlier runs
+#   small   10 cm  -> joints move little; the Taylor model's error ~ a constant
+#   medium  20 cm
+#   big     30 cm  -> tip 0.15-0.47 m from the shoulder (reach 0.1-0.5 m)
+# Every Koopman model is refit on |dq| <= (largest |dq| on the path + 0.2 rad).
+# Run  python run_tracking.py --check  first: torque needed vs the limit.
+#   large   (old scene) letters centred ON the shoulder, the arm sweeps the
+#           whole workspace.  M and PACMAN cannot be drawn there (their middle
+#           point is the shoulder itself, out of reach).
+# Varied: letter size (scenes), observables (TRACK_OBSERVABLES), TRACK_ROBUSTNESS.
+# The tip starts at rest on the letter, draws it with minimum-jerk timing,
+# then holds the last point for TRACK_HOLD seconds.
+_TRACK_LETTERS = ["M", "PACMAN"]       # also available: "C", "G", "O", "X"
+_TRACK_CENTER = (0.0, 0.30)            # m from the shoulder (upright tip is at 0.5 m)
+_TRACK_TORQUE = [4.0, 2.0]             # N m, the same for every size.  Elbow 2, not 1:
+                                       # holding link 2 level alone needs m2 g r2 = 0.98 N m,
+                                       # so every letter needs 1.03-1.23 N m (--check).
+                                       # Tracking tests the MODEL, not saturation.
 TRACK_SCENES = {
-    "small": dict(letters=["C"], center=(0.0, 0.40), size=0.10,
-                  draw_time=2.0, torque_limit=[4.0, 1.0]),
-    "large": dict(letters=["C", "G", "O"], center=(0.0, 0.0), size="auto",
-                  draw_time=4.0, torque_limit=[4.0, 2.0]),
+    # the starting setup (earlier results): 10 cm higher up, the elbow bends less
+    "original": dict(letters=_TRACK_LETTERS, center=(0.0, 0.40), size=0.10,
+                     draw_time=2.0, torque_limit=_TRACK_TORQUE),
+    # the size sweep: same centre, only the size changes
+    "small":  dict(letters=_TRACK_LETTERS, center=_TRACK_CENTER, size=0.10,
+                   draw_time=2.0, torque_limit=_TRACK_TORQUE),
+    "medium": dict(letters=_TRACK_LETTERS, center=_TRACK_CENTER, size=0.20,
+                   draw_time=4.0, torque_limit=_TRACK_TORQUE),
+    "big":    dict(letters=_TRACK_LETTERS, center=_TRACK_CENTER, size=0.30,
+                   draw_time=6.0, torque_limit=_TRACK_TORQUE),
+    "large":  dict(letters=["C", "G", "O"], center=(0.0, 0.0), size="auto",
+                   draw_time=4.0, torque_limit=[4.0, 2.0]),
 }
-TRACK_RUN = ["small", "large"]         # which scenes run_tracking.py runs
+TRACK_RUN = ["small", "medium", "big"]   # which scenes run_tracking.py runs ("original" kept, not run)
 TRACK_HOLD = 1.0                       # s at rest after drawing
-TRACK_OBSERVABLES = OBSERVABLES        # same observable sets as the balance experiments
+TRACK_OBSERVABLES = ["trig1"]          # tracking: Taylor model vs trig Koopman
 
 # --- Which simulator runs the maps ------------------------------------
 # "dfki": DFKI's own Simulator (any REALISM, ~3.5 min per 31 x 31 map on 2 cores)
@@ -176,7 +202,7 @@ if PLANT_PROFILE == "ideal":
     MOTOR_TORQUE_LIMIT = [np.inf, np.inf]
     TORQUE_LIMIT = list(TORQUE_LIMIT_MAIN)
 elif PLANT_PROFILE == "hardware":
-    import hardware as _hw
+    from archive import hardware as _hw   # archive/hardware.py
     _p = _hw.build(torque_mode="rated")
     MASS, LENGTH, COM, INERTIA = _p["MASS"], _p["LENGTH"], _p["COM"], _p["INERTIA"]
     MOTOR_INERTIA, GEAR_RATIO = _p["MOTOR_INERTIA"], _p["GEAR_RATIO"]
@@ -197,6 +223,7 @@ assert np.all(np.asarray(TORQUE_LIMIT) <= np.asarray(MOTOR_TORQUE_LIMIT))
 MODEL_ERROR = MODEL_ERROR_MAIN
 # Active plant change (make_plant(for_design=False) and the fast simulator read it)
 PLANT_MASS = PLANT_MASS_MAIN
+PLANT_ELBOW_LENGTH = ELBOW_LENGTH_MAIN
 
 # --------------------------------------------------------- sensing / actuation
 if REALISM == "ideal":

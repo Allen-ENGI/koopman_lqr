@@ -30,6 +30,7 @@ import csv
 import functools
 import json
 import os
+import textwrap
 
 import numpy as np
 import matplotlib
@@ -354,12 +355,18 @@ def stage_roa():
 
 
 # ============================================================ figures
-def fig_success_maps(names):
+def fig_success_maps(names, cond=tl.MAIN):
+    """Success maps of every controller side by side, for one condition."""
+    try:
+        maps = {name: load_map(name, cond) for name in names}
+    except FileNotFoundError as e:
+        print(f"  {cond.name}: map missing ({e}); run the maps for it first")
+        return
     n = len(names)
     fig, ax = plt.subplots(1, n, figsize=(3.4 * n, 3.6), sharey=True)
     cmap = ListedColormap([tl.CRITICAL, tl.GOOD])
     for a, name in zip(np.atleast_1d(ax), names):
-        r = load_map(name); g = r["grid"]
+        r = maps[name]; g = r["grid"]
         a.imshow(r["success"].astype(float), origin="lower", extent=[g[0], g[-1], g[0], g[-1]],
                  cmap=cmap, vmin=0, vmax=1, alpha=0.85)
         a.contour(g, g, r["success"].astype(float), levels=[0.5], colors=tl.TEXT, linewidths=0.8)
@@ -369,16 +376,92 @@ def fig_success_maps(names):
         a.set_xlabel(r"$\Delta q_1(0)$ [rad]"); a.grid(False)
     np.atleast_1d(ax)[0].set_ylabel(r"$\Delta q_2(0)$ [rad]")
     fig.tight_layout()
-    tl.title(fig, "Experiments 1 + 2: initial angles varied (axes), controller and "
-                "observables varied (panels). Green = reaches upright, red = fails",
-                f"{FIXED_MAIN}; {cfg.MAP_N} x {cfg.MAP_N} starts", y=1.1)
-    fig.savefig(f"{FIG}/maps_success_all.png"); plt.close(fig)
+    if cond.group == "main":
+        what = ("Experiments 1 + 2: initial angles varied (axes), controller and "
+                "observables varied (panels). Green = reaches upright, red = fails")
+        path = f"{FIG}/maps_success_all.png"
+    else:
+        what = (f"Robustness ({cond.label()}): the same starts for every controller. "
+                + ("Koopman never uses the physics model, so only local LQR can change"
+                   if cond.group == "model" else
+                   "every controller is designed on the nominal arm (all blind)"))
+        path = f"{FIG}/maps_success_{cond.name}.png"
+    tl.title(fig, what, f"{cond.describe()}; {cfg.MAP_N} x {cfg.MAP_N} starts", y=1.1)
+    fig.savefig(path); plt.close(fig)
+
+
+def gravity_torque(dq1, dq2, elbow_length=1.0):
+    """Gravity torque (N m) the motors must supply to HOLD the arm still at
+    angles dq from upright: shoulder and elbow.  With link 2 scaled by
+    elbow_length (length, centre of mass)."""
+    m1, m2 = cfg.MASS
+    l1, r1, r2 = cfg.LENGTH[0], cfg.COM[0], elbow_length * cfg.COM[1]
+    g = cfg.GRAVITY
+    tau1 = g * ((m1 * r1 + m2 * l1) * np.sin(dq1) + m2 * r2 * np.sin(dq1 + dq2))
+    tau2 = g * m2 * r2 * np.sin(dq1 + dq2)
+    return tau1, tau2
+
+
+def fig_torque_boundary(names):
+    """Bounded-input view of the success maps: where can the motors even hold
+    the arm against gravity?  Local LQR vs the best Koopman controller, for the
+    main condition and every elbow-length condition that has maps."""
+    koop = "trig1" if "trig1" in names else [n for n in names if n != "local"][-1]
+    conds = [tl.MAIN] + [c for c in tl.conditions("robust") if c.group == "length"]
+    rows = []
+    for c in conds:
+        try:
+            rows.append((c, load_map("local", c), load_map(koop, c)))
+        except FileNotFoundError:
+            print(f"  torque boundary: maps for {c.name} missing, skipped")
+    if not rows:
+        return
+    lim = np.asarray(tl.MAIN.torque_limit)
+    fig, ax = plt.subplots(len(rows), 2, figsize=(7.4, 3.5 * len(rows)), squeeze=False)
+    cmap = ListedColormap([tl.CRITICAL, tl.GOOD])
+    md = [f"Bounded torque: share of FAILED starts that lie where gravity alone needs more "
+          f"than the motor limit [{lim[0]:g}, {lim[1]:g}] N·m to hold the arm.", "",
+          "| condition | controller | success | failures beyond the torque boundary |",
+          "|---|---|---|---|"]
+    for i, (c, rl, rk) in enumerate(rows):
+        g = rl["grid"]
+        D1, D2 = np.meshgrid(g, g)                      # columns dq1, rows dq2 (as the maps)
+        t1, t2 = gravity_torque(D1, D2, c.elbow_length)
+        beyond = (np.abs(t1) > lim[0]) | (np.abs(t2) > lim[1])
+        for j, (name, r) in enumerate((("local", rl), (koop, rk))):
+            a = ax[i, j]
+            s = r["success"].astype(bool)
+            a.imshow(s.astype(float), origin="lower", extent=[g[0], g[-1], g[0], g[-1]],
+                     cmap=cmap, vmin=0, vmax=1, alpha=0.85)
+            a.contour(g, g, np.abs(t1), levels=[lim[0]], colors=tl.TEXT, linewidths=1.6)
+            a.contour(g, g, np.abs(t2), levels=[lim[1]], colors=tl.TEXT, linewidths=1.2,
+                      linestyles="--")
+            a.plot(0, 0, "+", color="white", ms=10, mew=2)
+            a.set_title(f"{tl.LABEL[name]}, {c.label()}\nreaches upright from "
+                        f"{100 * s.mean():.1f}% of starts", fontsize=8)
+            a.set_xlabel(r"$\Delta q_1(0)$ [rad]"); a.grid(False)
+            fail = ~s
+            share = 100 * (fail & beyond).sum() / max(fail.sum(), 1)
+            md.append(f"| {c.label()} | {tl.LABEL[name]} | {100 * s.mean():.1f}% | "
+                      f"{share:.0f}% of {fail.sum()} |")
+        ax[i, 0].set_ylabel(r"$\Delta q_2(0)$ [rad]")
+    fig.tight_layout()
+    tl.title(fig, "Where can the motors hold the arm? Success maps with the gravity-torque "
+                  "boundary (solid: shoulder needs more than its limit; dashed: elbow)",
+             f"Fixed: torque limit [{lim[0]:g}, {lim[1]:g}] N·m, initial velocity 0, exact "
+             "design model, no noise; rows: elbow link length (all controllers blind)", y=1.04)
+    fig.savefig(f"{FIG}/torque_boundary.png"); plt.close(fig)
+    md += ["", "Outside the solid contour gravity alone exceeds the shoulder's limit; "
+           "outside the dashed one, the elbow's. A start there can only be recovered by "
+           "using the arm's motion (swinging, folding the elbow), not by holding it."]
+    open(f"{RES}/summary_torque_{TAG}.md", "w", encoding="utf-8").write("\n".join(md) + "\n")
+    print("\n".join(md))
 
 
 def fig_who_wins(names):
     base = load_map("local"); g = base["grid"]
     ks = [n for n in names if n != "local"]
-    fig, ax = plt.subplots(1, len(ks), figsize=(3.6 * len(ks), 3.9), sharey=True)
+    fig, ax = plt.subplots(1, len(ks), figsize=(4.6 * len(ks), 4.6), sharey=True)
     for a, n in zip(np.atleast_1d(ax), ks):
         r = load_map(n)
         sl, sk = base["success"], r["success"]
@@ -395,23 +478,161 @@ def fig_who_wins(names):
         cols = [tl.NEUTRAL, tl.COLOR["local"], tl.COLOR[n], "#b7d3f6", tint, "#ffffff"]
         a.imshow(cls, origin="lower", extent=[g[0], g[-1], g[0], g[-1]],
                  cmap=ListedColormap(cols), vmin=-0.5, vmax=5.5)
-        a.contour(g, g, sl.astype(float), levels=[0.5], colors=[tl.COLOR["local"]],
-                  linewidths=1.0, linestyles="--")
         labels = ["both fail", "only local converges", "only Koopman converges",
                   "both, local >1% cheaper", "both, Koopman >1% cheaper", "both, tie (within 1%)"]
         for c, l, k in zip(cols, labels, range(6)):
             a.plot([], [], "s", color=c, mec=tl.TEXT2, mew=0.5, ms=9,
                    label=f"{l} ({100 * np.mean(cls == k):.0f}%)")
-        a.plot([], [], "--", color=tl.COLOR["local"], lw=1, label="local-LQR basin boundary")
         a.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), fontsize=7, ncol=1)
         a.set_title(f"Local LQR vs {tl.LABEL[n]}", fontsize=8)
         a.set_xlabel(r"$\Delta q_1(0)$ [rad]"); a.grid(False)
     np.atleast_1d(ax)[0].set_ylabel(r"$\Delta q_2(0)$ [rad]")
     fig.tight_layout()
-    tl.title(fig, "Who controls better from each initial angle? Reaching upright wins; "
-                "if both do, lower cost J wins (within 1% = tie)",
-                f"{FIXED_MAIN}; the same {cfg.MAP_N * cfg.MAP_N} starts for both", y=1.1)
+    fixed = textwrap.fill(f"{FIXED_MAIN}; the same {cfg.MAP_N * cfg.MAP_N} starts for both",
+                          width=95, subsequent_indent="  ")
+    tl.title(fig, "Who controls better from each initial angle?\nReaching upright wins; "
+                "if both do, lower cost J wins (within 1% = tie)", fixed, y=1.16)
     fig.savefig(f"{FIG}/maps_who_wins.png"); plt.close(fig)
+
+
+def fig_settling_maps(names, koop="trig1", tie=0.05):
+    """Settling time over the initial angles: local LQR, one Koopman model,
+    and their difference.  Grey = never balances.  Differences below `tie`
+    seconds count as equal.  (State-only Koopman is left out here: it matches
+    local LQR to within a few hundredths of a second; see the summary table.)"""
+    if koop not in names:
+        koop = [n for n in names if n != "local"][-1]
+    L, K = load_map("local"), load_map(koop)
+    g = L["grid"]; ext = [g[0], g[-1], g[0], g[-1]]
+    okL, okK = L["success"], K["success"]
+    TL = np.where(okL, L["settling_time"], np.nan)
+    TK = np.where(okK, K["settling_time"], np.nan)
+    vmax = np.nanpercentile(np.concatenate([TL[okL], TK[okK]]), 99)
+    grey = ListedColormap([tl.NEUTRAL])
+    fig, ax = plt.subplots(1, 3, figsize=(13, 4.3), sharey=True)
+
+    def base(a):
+        a.imshow(np.ones((len(g), len(g))), origin="lower", extent=ext, cmap=grey,
+                 vmin=0, vmax=1)
+        a.plot(0, 0, "+", color="white", ms=9, mew=1.5); a.grid(False)
+        a.set_xlabel(r"$\Delta q_1(0)$ [rad]")
+
+    for a, T, ok, n in ((ax[0], TL, okL, "local"), (ax[1], TK, okK, koop)):
+        base(a)
+        im = a.imshow(np.ma.masked_invalid(T), origin="lower", extent=ext, cmap="viridis",
+                      vmin=0, vmax=vmax)
+        a.set_title(f"{tl.SHORT[n]}\nbalances {100 * ok.mean():.1f}%, "
+                    f"median {np.nanmedian(T):.2f} s", fontsize=9)
+    fig.colorbar(im, ax=ax[:2].tolist(), shrink=0.9, pad=0.02, label="settling time (s)")
+
+    a = ax[2]; base(a)
+    both = okL & okK
+    diff = np.where(both, TK - TL, np.nan)
+    im2 = a.imshow(np.ma.masked_invalid(diff), origin="lower", extent=ext, cmap="BrBG_r",
+                   vmin=-1, vmax=1)
+    a.imshow(np.ma.masked_invalid(np.where(okK & ~okL, 1.0, np.nan)), origin="lower",
+             extent=ext, cmap=ListedColormap([tl.COLOR[koop]]), vmin=0, vmax=1)
+    d = diff[both]
+    a.set_title(f"{tl.SHORT[koop]} minus local LQR\nfaster on {100 * np.mean(d < -tie):.0f}%, "
+                f"slower on {100 * np.mean(d > tie):.0f}% (>{tie:g} s)", fontsize=9)
+    a.plot([], [], "s", color=tl.COLOR[koop], ms=8, label="only Koopman balances")
+    if np.any(okL & ~okK):
+        a.imshow(np.ma.masked_invalid(np.where(okL & ~okK, 1.0, np.nan)), origin="lower",
+                 extent=ext, cmap=ListedColormap([tl.COLOR["local"]]), vmin=0, vmax=1)
+        a.plot([], [], "s", color=tl.COLOR["local"], ms=8, label="only local LQR balances")
+    a.legend(fontsize=7, loc="upper left", framealpha=0.9)
+    fig.colorbar(im2, ax=a, shrink=0.9, pad=0.02, label="difference (s), green = Koopman faster")
+    ax[0].set_ylabel(r"$\Delta q_2(0)$ [rad]")
+    tl.title(fig, "Settling time from each initial angle (grey = never balances)",
+             "torque limit [4, 1] N m, start at rest, nominal arm, no noise; settled = both "
+             "links within 0.05 rad and 0.2 rad/s of upright", y=1.08)
+    fig.savefig(f"{FIG}/maps_settling.png"); plt.close(fig)
+
+
+def fig_cost_settling(names):
+    """Quadratic cost J and settling time, Koopman vs local LQR, start by
+    start.  Only starts that EVERY controller balances are compared, so each
+    controller is scored on exactly the same starts."""
+    maps = {n: load_map(n) for n in names}
+    g = maps["local"]["grid"]
+    D1, D2 = np.meshgrid(g, g); dist = np.hypot(D1, D2)
+    common = np.logical_and.reduce([maps[n]["success"] for n in names])
+    only_koop = {n: int((maps[n]["success"] & ~maps["local"]["success"]).sum())
+                 for n in names if n != "local"}
+    common &= dist > 1e-9           # drop the start AT upright (J = 0, t = 0: no information)
+    if not common.any():
+        print("  cost/settling: no start is balanced by every controller"); return
+    J = {n: maps[n]["cost_J"][common] for n in names}
+    T = {n: maps[n]["settling_time"][common] for n in names}
+    d = dist[common]
+    koop = [n for n in names if n != "local"]
+
+    fig, ax = plt.subplots(1, 3, figsize=(14, 4.3))
+    # (a) cost, start by start
+    for n in koop:
+        ax[0].scatter(J["local"], J[n], s=9, color=tl.COLOR[n], marker=tl.MARKER[n],
+                      alpha=0.6, label=tl.SHORT[n])
+    lo = min(v.min() for v in J.values()); hi = max(v.max() for v in J.values())
+    ax[0].plot([lo, hi], [lo, hi], color=tl.COLOR["local"], lw=1.2, label="equal to local LQR")
+    ax[0].set_xscale("log"); ax[0].set_yscale("log")
+    ax[0].set_xlabel("LQR cost J, local LQR"); ax[0].set_ylabel("LQR cost J, Koopman")
+    ax[0].set_title(r"(a) LQR cost $J=\int(\delta x^\top Q\,\delta x+\delta u^\top R\,\delta u)\,dt$"
+                    "\nper start (below the line: Koopman cheaper)", fontsize=8)
+    ax[0].legend(fontsize=7, loc="upper left")
+    # (b) settling time, start by start
+    for n in koop:
+        ax[1].scatter(T["local"], T[n], s=9, color=tl.COLOR[n], marker=tl.MARKER[n],
+                      alpha=0.6, label=tl.SHORT[n])
+    lo = min(np.nanmin(v) for v in T.values()); hi = max(np.nanmax(v) for v in T.values())
+    ax[1].plot([lo, hi], [lo, hi], color=tl.COLOR["local"], lw=1.2, label="equal to local LQR")
+    ax[1].set_xlabel("settling time (s), local LQR"); ax[1].set_ylabel("settling time (s), Koopman")
+    ax[1].set_title("(b) Settling time per start (below the line: Koopman faster)", fontsize=8)
+    ax[1].legend(fontsize=7, loc="upper left")
+    # (c) median per distance band, every controller incl. local
+    edges = np.asarray(cfg.DISTANCE_EDGES, float)
+    bands = [(a, b) for a, b in zip(edges[:-1], edges[1:]) if np.any((d >= a) & (d < b))]
+    x = np.arange(len(bands))
+    for n in names:
+        med = [np.nanmedian(T[n][(d >= a) & (d < b)]) for a, b in bands]
+        ax[2].plot(x, med, color=tl.COLOR[n], ls=tl.LS[n], marker=tl.MARKER[n],
+                   label=tl.SHORT[n])
+    ax[2].set_xticks(x)
+    ax[2].set_xticklabels([f"{a:g}-{b:g}\n({int(((d >= a) & (d < b)).sum())})"
+                           for a, b in bands], fontsize=8)
+    ax[2].set_xlabel("distance of the start from upright (rad)  (starts)")
+    ax[2].set_ylabel("median settling time (s)")
+    ax[2].set_title("(c) Settling time vs distance from upright", fontsize=8)
+    ax[2].legend(fontsize=7, loc="upper left")
+    fig.tight_layout()
+    tl.title(fig, "Cost and settling time: Koopman vs local LQR on the same starts",
+             f"{FIXED_MAIN}; only the {int(common.sum())} starts that every controller "
+             "balances (not counted: starts only Koopman balances, "
+             + ", ".join(f"{tl.SHORT[n]} {c}" for n, c in only_koop.items()) + ")", y=1.1)
+    fig.savefig(f"{FIG}/cost_settling.png"); plt.close(fig)
+
+    # table: medians on the common starts + paired comparison with local LQR
+    md = [f"Cost J and settling time on the {int(common.sum())} starts that every "
+          "controller balances (same starts for all).", "",
+          "| controller | median J | J vs local (median ratio) | J lower than local "
+          "| median settling (s) | settling vs local (median diff, s) | faster than local |",
+          "|---|---|---|---|---|---|---|"]
+    for n in names:
+        if n == "local":
+            md.append(f"| {tl.SHORT[n]} | {np.median(J[n]):.3f} | 1 | \u2014 | "
+                      f"{np.nanmedian(T[n]):.2f} | 0 | \u2014 |")
+            continue
+        rj = J[n] / J["local"]; dt = T[n] - T["local"]
+        md.append(f"| {tl.SHORT[n]} | {np.median(J[n]):.3f} | {np.median(rj):.3f} | "
+                  f"{100 * np.mean(rj < 1 - cfg.COST_TIE):.0f}% of starts "
+                  f"(higher: {100 * np.mean(rj > 1 + cfg.COST_TIE):.0f}%) | "
+                  f"{np.nanmedian(T[n]):.2f} | {np.nanmedian(dt):+.2f} | "
+                  f"{100 * np.nanmean(dt < -0.05):.0f}% of starts "
+                  f"(slower: {100 * np.nanmean(dt > 0.05):.0f}%; ties within 0.05 s) |")
+    md += ["", "J = sum over the run of dx'Q dx + du'R du times dt (the LQR cost); "
+           "settling time = time after which both links stay within the success "
+           "tolerance."]
+    open(f"{RES}/summary_cost_settling_{TAG}.md", "w", encoding="utf-8").write("\n".join(md) + "\n")
+    print("\n".join(md))
 
 
 def by_distance(names):
@@ -748,12 +969,15 @@ def fig_robustness(names):
                         "Model error varied (physics designs only)"),
               "plant": ("arm masses (\u00d7 nominal)",
                         "Plant changed (all controllers blind)"),
-              "noise": ("sensor noise level (\u00d7 NOISE_BASE)", "Sensor noise varied")}
+              "noise": ("sensor noise level (\u00d7 NOISE_BASE)", "Sensor noise varied"),
+              "length": ("elbow link length (\u00d7 nominal 0.2 m)",
+                         "Elbow link length varied (all controllers blind)")}
     main_tick = {"torque": f"[{', '.join(f'{v:g}' for v in tl.MAIN.torque_limit)}]",
                  "velocity": f"({', '.join(f'{v:g}' for v in tl.MAIN.v0)})",
                  "model": f"\u00d7{tl.MAIN.model_error:g}",
                  "plant": f"\u00d7{tl.MAIN.plant_mass:g}",
-                 "noise": f"\u00d7{tl.MAIN.noise_level:g}"}
+                 "noise": f"\u00d7{tl.MAIN.noise_level:g}",
+                 "length": f"\u00d7{tl.MAIN.elbow_length:g}"}
     groups = [g for g in tl.GROUPS if any(c.group == g for c in conds)]
     fig, ax = plt.subplots(1, len(groups), figsize=(5.2 * len(groups), 4.2), squeeze=False)
     for a, g in zip(ax[0], groups):
@@ -762,7 +986,7 @@ def fig_robustness(names):
             members.sort(key=lambda c: c.value)
         # put the main condition at its place in the sequence
         main_val = {"torque": 1.0, "model": tl.MAIN.model_error, "plant": tl.MAIN.plant_mass,
-                    "noise": tl.MAIN.noise_level}.get(g)
+                    "noise": tl.MAIN.noise_level, "length": tl.MAIN.elbow_length}.get(g)
         seq = ([tl.MAIN] + members if g == "velocity" else
                sorted([tl.MAIN] + members,
                       key=lambda c: main_val if c.group == "main" else c.value))
@@ -771,7 +995,8 @@ def fig_robustness(names):
                   "velocity": lambda c: f"({c.v0[0]:g}, {c.v0[1]:g})",
                   "model": lambda c: f"\u00d7{c.model_error:g}",
                   "plant": lambda c: f"\u00d7{c.plant_mass:g}",
-                  "noise": lambda c: f"\u00d7{c.noise_level:g}"}[g](c) for c in seq]
+                  "noise": lambda c: f"\u00d7{c.noise_level:g}",
+                  "length": lambda c: f"\u00d7{c.elbow_length:g}"}[g](c) for c in seq]
         k = len(names)
         for i, n in enumerate(names):
             x = np.arange(len(seq)) + ((i - (k - 1) / 2) * 0.1 if g == "velocity" else 0)
@@ -823,8 +1048,13 @@ def stage_figures():
     """Core comparison figures and tables."""
     names = suitable_names()
     fig_success_maps(names)
+    for cond in tl.conditions("robust"):                # same panels, each condition
+        fig_success_maps(names, cond)
     fig_who_wins(names)
     fig_by_distance(names)
+    fig_cost_settling(names)
+    fig_settling_maps(names)
+    fig_torque_boundary(names)
     fig_timeseries(names)
     summary_table(names)
     slide_table(names)

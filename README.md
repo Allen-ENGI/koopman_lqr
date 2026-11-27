@@ -58,23 +58,23 @@ that is changed lives in `config.py`, section 1 (EXPERIMENT VARIABLES):
 | Variable | Balance (Exp. 1, 2) | Tracking (Exp. 3) | Config name |
 |---|---|---|---|
 | Initial angles (dq1, dq2) | main: grid inside every condition, also grouped by distance from upright | fixed: starts on the letter | `MAP_N`, `MAP_RANGE`, `DISTANCE_EDGES` |
-| Observables | main: one Koopman controller per set | main: one Koopman controller per set | `OBSERVABLES`, `TRACK_OBSERVABLES` |
-| Region size | the distance bands of the map | two scenes: small letter near upright, large letters around the shoulder | `DISTANCE_EDGES`, `TRACK_SCENES`, `TRACK_RUN` |
-| Model error (physics designs only) | robustness (default) | robustness (default) | `MODEL_ERROR_SWEEP`, `MODEL_ERROR_LINKS` ("elbow" = wrong mass ratio; "both" = only rescales the gain), `ROBUSTNESS`, `TRACK_ROBUSTNESS` |
-| Torque limit, initial velocity, plant change, sensor noise | optional robustness | optional (plant, noise) | add to `ROBUSTNESS` / `TRACK_ROBUSTNESS` |
+| Model | local linearization vs trig Koopman (state-only Koopman kept as a check) | linear model vs trig Koopman, same LQR tracker | `OBSERVABLES`, `TRACK_OBSERVABLES` |
+| Shapes | — | small scene: M and Pac-Man near upright (large scene: C, G, O around the shoulder) | `TRACK_SCENES`, `TRACK_RUN` |
+| Model error (physics designs only) | robustness | robustness | `MODEL_ERROR_SWEEP`, `MODEL_ERROR_LINKS`, `ROBUSTNESS`, `TRACK_ROBUSTNESS` |
+| Sensor noise | robustness | optional | `NOISE_LEVEL_SWEEP`, `ROBUSTNESS` |
+| Elbow link length (true arm, all controllers blind) | robustness | — | `ELBOW_LENGTH_SWEEP`, `ROBUSTNESS` |
+| Torque limit, initial velocity, arm masses | optional | optional | add to `ROBUSTNESS` / `TRACK_ROBUSTNESS` |
 
 Robustness changes one variable at a time; the others stay at their main value.
-By default only model error runs: it is the robustness test that asks the
-research question (does data beat a wrong physics model?). Everything else in
-`config.py` is held fixed for both controllers.
+Everything else in `config.py` is held fixed for both controllers.
 
     python plant.py                        # check: vectorized plant matches DFKI
     python run_local_lqr.py --maps all     # SIMULATION 1: local LQR, main + ROBUSTNESS
     python run_koopman.py                  # SIMULATION 2: data, fit, design, Koopman maps,
-                                           #   comparison figures (incl. by_distance.png)
-    python run_tracking.py --check         # Experiment 3: are the letters feasible?
-    python run_tracking.py                 # Experiment 3: both scenes, all controllers,
-                                           #   figures, GIFs, summary_scenes.md
+                                           #   comparison figures (incl. torque_boundary.png)
+    python run_tracking.py --check         # Experiment 3: are the shapes feasible?
+    python run_tracking.py                 # Experiment 3: linear vs Koopman LQR trackers,
+                                           #   figures, summary_scenes.md (--gif for GIFs)
     python run_koopman.py --stage extra    # optional: design scan, Lyapunov certificates,
                                            #   convergence rates
 
@@ -90,13 +90,13 @@ simulations line up condition by condition. `MAIN_SIMULATOR` and
 |---|---|
 | `config.py` | every parameter; section 1 = the experiment variables |
 | `plant.py` | DFKI plant and simulator, linearization, ZOH discretization, vectorized copy with inverse dynamics |
-| `tool_lib.py` | conditions, one-run simulation, initial-angle maps, metrics, tracking references, figure style and plotting |
+| `tool_lib.py` | conditions, one-run simulation, initial-angle maps, metrics, tracking shapes and references, figure style and plotting |
 | `koopman.py` | identification data, observables (polynomial, trig), lifted least-squares fit, multistep prediction |
-| `control.py` | every controller design: LQR with PBH checks, local LQR, Koopman LQR, stability analysis, TVLQR, tracking controllers |
+| `control.py` | every controller design: LQR with PBH checks, local LQR, Koopman LQR, stability analysis, tracking controllers |
 | `run_local_lqr.py` | SIMULATION 1 (balance): local LQR |
 | `run_koopman.py` | SIMULATION 2 (balance): Koopman LQR and all comparison figures |
-| `run_tracking.py` | Experiment 3: drawing letters, small scene near upright and large scene around the shoulder (figures, GIFs, tables) |
-| `hardware.py` | parameters of the planned budget rig (`PLANT_PROFILE = "hardware"`) |
+| `run_tracking.py` | Experiment 3: linear-model LQR vs Koopman LQR trackers, with an exact-model upper bound |
+| `archive/` | not used by the study: `hardware.py` (budget-rig parameters, read only when `PLANT_PROFILE = "hardware"`), and earlier side scripts (`run_tracking_fair.py`, now part of `run_tracking.py`; `run_tracking_mpc.py`; `wheel_leg.py`) |
 
 Dependency order (no cycles): `config` -> `plant` -> `tool_lib` -> `koopman` -> `control` -> the three `run_*` scripts.
 
