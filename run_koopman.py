@@ -369,7 +369,6 @@ def fig_success_maps(names, cond=tl.MAIN):
         r = maps[name]; g = r["grid"]
         a.imshow(r["success"].astype(float), origin="lower", extent=[g[0], g[-1], g[0], g[-1]],
                  cmap=cmap, vmin=0, vmax=1, alpha=0.85)
-        a.contour(g, g, r["success"].astype(float), levels=[0.5], colors=tl.TEXT, linewidths=0.8)
         a.plot(0, 0, "+", color="white", ms=10, mew=2)
         a.set_title(f"{tl.LABEL[name]}\nreaches upright from {100 * r['success'].mean():.1f}% "
                     "of starts", fontsize=8)
@@ -715,8 +714,6 @@ def fig_roa(names):
         roa = np.load(f"{RES}/roa_{n}.npz"); gg = roa["grid"]
         a.contourf(g, g, r["success"].astype(float), levels=[0.5, 1.5],
                    colors=[tl.COLOR[n]], alpha=0.22)
-        a.contour(g, g, r["success"].astype(float), levels=[0.5], colors=[tl.COLOR[n]],
-                  linewidths=1.0, linestyles=":")
         if roa["mask"].any():
             a.contourf(gg, gg, roa["mask"].astype(float), levels=[0.5, 1.5],
                        colors=[tl.COLOR[n]], alpha=0.65)

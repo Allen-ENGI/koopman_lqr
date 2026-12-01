@@ -814,7 +814,6 @@ def plot_map(res, title, path):
     fig.colorbar(im, ax=ax[2], label="s")
     ax[2].set_title("settling time")
     for a in ax:
-        a.contour(g, g, ok, levels=[0.5], colors="k", linewidths=1)
         a.plot(0, 0, "w+", ms=12, mew=2)
         a.set_xlabel(r"$\Delta q_1(0)$ [rad]")
         a.set_ylabel(r"$\Delta q_2(0)$ [rad]")

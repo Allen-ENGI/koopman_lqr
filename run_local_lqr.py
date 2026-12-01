@@ -28,6 +28,24 @@ np.set_printoptions(precision=4, suppress=True)
 TAG = tl.TAG
 
 
+def _plot(cond, res):
+    what = ("Experiment 1: initial angles varied. Where does local LQR stabilize the arm?"
+            if cond.group == "main" else
+            f"Robustness ({cond.label()}): initial angles varied, local LQR")
+    tl.plot_map(res, f"{what}\nFixed: {cond.describe()}",
+                f"figures/map_local__{cond.name}_{TAG}.png")
+
+
+def redraw_maps(which="all"):
+    """Redraw the saved local-LQR maps (no simulation)."""
+    for cond in tl.conditions(which):
+        try:
+            _plot(cond, tl.load_map("local", cond))
+            print(f"redrew figures/map_local__{cond.name}_{TAG}.png")
+        except FileNotFoundError as e:
+            print(f"  {cond.name}: {e}")
+
+
 def run_maps(which):
     """Simulate local LQR from every initial state of every condition."""
     print(f"\n=== Local LQR maps: {which} conditions, {cfg.MAP_N} x {cfg.MAP_N} "
@@ -38,11 +56,7 @@ def run_maps(which):
         print(f"{cond.name:16s} [{res['simulator']}]  success "
               f"{100 * res['success'].mean():5.1f}%   ({cond.describe()})  -> {path}",
               flush=True)
-        what = ("Experiment 1: initial angles varied. Where does local LQR stabilize the arm?"
-                if cond.group == "main" else
-                f"Robustness ({cond.label()}): initial angles varied, local LQR")
-        tl.plot_map(res, f"{what}\nFixed: {cond.describe()}",
-                     f"figures/map_local__{cond.name}_{TAG}.png")
+        _plot(cond, res)
 
 
 def main():
@@ -50,9 +64,14 @@ def main():
     ap.add_argument("--maps", choices=["main", "robust", "all"],
                     help="simulate the experiment conditions (config.py, section 1)")
     ap.add_argument("--live", action="store_true", help="DFKI live animation")
+    ap.add_argument("--figures", action="store_true",
+                    help="only redraw the saved maps (no simulation)")
     args = ap.parse_args()
     if not args.live:
         matplotlib.use("Agg")
+    if args.figures:
+        redraw_maps("all")
+        return
 
     plant = make_plant()                     # simulation (truth) plant
     d = design_local_lqr()
